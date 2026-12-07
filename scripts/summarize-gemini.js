@@ -327,8 +327,10 @@ function buildVideoPrompt(item) {
 
   return `Write ONE Korean YouTube digest video block in markdown. Return only this video block.
 
+OUTPUT CONTRACT: Your response MUST begin with the "## [<title>](...)" heading line and contain exactly ONE h2 heading. Never print your reasoning, the language decision, "Step 0", or any preamble.
+
 ═══════════════════════════════════════════════════════════
-STEP 0 — DECIDE THE TITLE LANGUAGE (do this FIRST, before writing anything)
+STEP 0 — DECIDE THE TITLE LANGUAGE INTERNALLY (never print this step or your reasoning)
 ═══════════════════════════════════════════════════════════
 
 Inputs you must consider:
@@ -337,7 +339,7 @@ Inputs you must consider:
 - Detected original spoken language code (from YouTube metadata, may be empty): ${JSON.stringify(originalLanguage)}
 - Transcript sample (first ~400 chars): ${JSON.stringify(transcriptSample)}
 
-Decide the SPOKEN language of the video (this is the language the video was actually made in):
+Decide the SPOKEN language of the video silently (this is the language the video was actually made in). Do NOT output this decision or any explanation:
 1. If the metadata language code above is present, trust it FIRST:
    - starts with "ko" → spoken language is KOREAN.
    - starts with "en" → spoken language is ENGLISH.
@@ -477,6 +479,25 @@ function renderDigest({ key, channelOrder, channelSections, skippedByChannel = {
 function cleanVideoBlock(markdown, item) {
   let block = cleanMarkdown(markdown);
   block = block.replace(/^#\s+[^\n]+\n+/, '').trim();
+
+  // Models sometimes prepend their STEP 0 language decision, or repeat the h2
+  // heading after that preamble. Keep only the last h2 heading and its body so
+  // leaked reasoning can never reach the digest (or inflate the video count).
+  const headings = [...block.matchAll(/^##\s+\[/gm)];
+  if (headings.length > 0) {
+    block = block.slice(headings[headings.length - 1].index).trim();
+  }
+
+  // If the model emitted prose but no h2 at all, drop everything before the
+  // first required section; the fallback heading is added below.
+  const insightIndex = block.indexOf('**한 줄 인사이트**');
+  if (insightIndex > 0) {
+    const headingBeforeInsight = [...block.slice(0, insightIndex).matchAll(/^##\s+\[.*$/gm)].pop();
+    block = headingBeforeInsight
+      ? `${headingBeforeInsight[0]}\n\n${block.slice(insightIndex)}`
+      : block.slice(insightIndex);
+  }
+
   block = normalizeNumberedSections(block);
   if (!/^##\s+\[/.test(block)) {
     block = `## [${item.title}](https://www.youtube.com/watch?v=${item.videoId})\n\n${block}`;

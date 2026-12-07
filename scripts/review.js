@@ -49,6 +49,20 @@ for (const block of videoBlocks) {
   const videoId = urlMatch ? urlMatch[2] : null;
   const raw = videoId ? rawByVideoId.get(videoId) : null;
 
+  // A leaked "Step 0" preamble used to create a second h2 before the real
+  // block. Catch it here so review fails instead of passing a malformed digest.
+  const h2Count = (block.match(/^##\s+\[/gm) || []).length;
+  if (h2Count > 1) {
+    issues.push({
+      level: 'ERROR',
+      video: title,
+      check: 'duplicate_video_heading',
+      detail: `Found ${h2Count} h2 headings in one video block; summarizer leaked a preamble or repeated the heading`
+    });
+    errorCount++;
+    console.log(`  ❌ ERROR: "${title}" — h2 heading ${h2Count}개 (preamble/duplicate)`);
+  }
+
   for (const section of alwaysRequired) {
     if (!block.includes(section)) {
       issues.push({ level: 'ERROR', video: title, check: 'missing_section', detail: `Missing: ${section}` });
