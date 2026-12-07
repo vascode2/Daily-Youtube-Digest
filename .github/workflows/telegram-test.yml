@@ -1,7 +1,17 @@
 name: '[MANUAL] Telegram Test'
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      thread_id:
+        description: 'Topic thread ID (leave empty for the repo default)'
+        required: false
+        type: string
+      label:
+        description: 'Test label'
+        required: false
+        default: 'Daily YouTube Digest'
+        type: string
 
 jobs:
   test:
@@ -16,5 +26,6 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+          TELEGRAM_MESSAGE_THREAD_ID: ${{ inputs.thread_id || secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+          TELEGRAM_TEST_LABEL: ${{ inputs.label }}
         run: node scripts/notify.js --test

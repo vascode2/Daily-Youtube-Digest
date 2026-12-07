@@ -38,9 +38,10 @@ if (statusFile) {
 }
 
 if (testMode) {
+  const label = process.env.TELEGRAM_TEST_LABEL || 'Daily YouTube Digest';
   const text = [
     '✅ Telegram 알림 테스트',
-    'Daily YouTube Digest 알림이 정상적으로 연결되었습니다.'
+    `${label} 알림이 정상적으로 연결되었습니다.`
   ].join('\n');
   if (dryRun) {
     console.log(text);
