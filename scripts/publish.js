@@ -39,7 +39,9 @@ fs.mkdirSync(outputDir, { recursive: true });
 // Display timestamp in DIGEST_TIMEZONE (set in workflow), or local TZ if unset
 const now = new Date();
 const displayTz = process.env.DIGEST_TIMEZONE || undefined;
+const generatedDate = formatGeneratedDate(now, displayTz);
 const timeStr = formatGeneratedTime(now, displayTz);
+const generatedAt = `${generatedDate} ${timeStr}`;
 const report = fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf8')) : {};
 const summaries = fs.readFileSync(summariesFile, 'utf8');
 
@@ -47,15 +49,18 @@ const summaries = fs.readFileSync(summariesFile, 'utf8');
 const channelCount = (summaries.match(/^###\s+📺\s+/gm) || []).length;
 const videoCount = (summaries.match(/^##\s+\[/gm) || []).length;
 
+// Daily digests are titled by the publication date (the day the run produced
+// them), not the video date in the filename. The filename stays keyed to the
+// raw data so re-runs remain traceable.
 const titleHeading = isChannel
   ? `# 📺 Channel Digest — @${channelHandle} (${formatDateKo(endStr)})`
   : isRange
     ? `# 📺 YouTube Weekly Digest — ${formatDateKo(startStr)} ~ ${formatDateKo(endStr)}`
-    : `# 📺 YouTube Digest — ${formatDateKo(endStr)}`;
+    : `# 📺 YouTube Digest — ${formatDateKo(generatedDate)}`;
 
 const header = `${titleHeading}
 
-> 생성: ${timeStr} | 채널: ${channelCount}개 | 영상: ${videoCount}개${report.errors > 0 ? ` | ⚠️ 리뷰 오류: ${report.errors}건` : ''}
+> 생성: ${generatedAt} | 채널: ${channelCount}개 | 영상: ${videoCount}개${report.errors > 0 ? ` | ⚠️ 리뷰 오류: ${report.errors}건` : ''}
 
 ---
 `;
@@ -93,16 +98,23 @@ if (notionToken && notionPageId) {
       ? `📺 Channel Digest: @${channelHandle} (${endStr})`
       : isRange
         ? `📺 Weekly Digest ${startStr} ~ ${endStr}`
-        : `📺 ${endStr}`;
+        : `📺 ${generatedDate}`;
 
     // De-dup: archive any existing child page(s) with the same title so re-runs
-    // don't pile up duplicate date pages.
+    // don't pile up duplicate date pages. The video-date title is also removed
+    // once, so the first run after switching to publication-date titles cleans
+    // up the old page instead of leaving both versions in Notion.
+    const dedupeTitles = new Set([notionTitle]);
+    if (!isChannel && !isRange && endStr !== generatedDate) {
+      dedupeTitles.add(`📺 ${endStr}`);
+    }
     try {
       const children = await listChildBlocks(notionPageId, notionToken);
-      const dupes = children.filter(b => b.type === 'child_page' && childPageTitle(b) === notionTitle);
+      const dupes = children.filter(b => b.type === 'child_page' && dedupeTitles.has(childPageTitle(b)));
       for (const dup of dupes) {
+        const dupTitle = childPageTitle(dup);
         await archiveBlock(dup.id, notionToken);
-        console.log(`   🗑️  Archived existing page "${notionTitle}"`);
+        console.log(`   🗑️  Archived existing page "${dupTitle}"`);
       }
     } catch (err) {
       console.log(`   ⚠️  Dedup skipped: ${err.message}`);
@@ -236,6 +248,17 @@ async function createDigestPage({ parentPageId, title, blocks, position, token }
     if (!r.ok) console.error(`   ⚠️  Append failed: ${r.status}`);
   }
   return page;
+}
+
+function formatGeneratedDate(date, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(date);
+  const value = type => parts.find(part => part.type === type)?.value;
+  return `${value('year')}-${value('month')}-${value('day')}`;
 }
 
 function formatGeneratedTime(date, timeZone) {

@@ -13,6 +13,9 @@ const ROOT = path.join(__dirname, '..');
 const tmpDir = path.join(ROOT, 'tmp');
 
 const COPILOT_ENDPOINT = 'https://api.githubcopilot.com';
+// Gemini models spend a large share of the budget on reasoning tokens; 2048
+// truncates their digest blocks. 8192 leaves room for reasoning + the answer.
+const copilotMaxTokens = Math.max(1024, parseInt(process.env.COPILOT_MAX_TOKENS || '8192', 10));
 
 function getCopilotConfig() {
   const token = process.env.COPILOT_API_TOKEN || process.env.GH_TOKEN;
@@ -34,6 +37,7 @@ async function callCopilot(model, prompt, token, timeoutMs) {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${token}`,
       'Accept': 'application/json',
+      'Copilot-Integration-Id': 'vscode-chat',
       'Editor-Version': 'vscode/1.99.0',
       'Editor-Plugin-Version': 'copilot-chat/1.250.0'
     },
@@ -42,7 +46,7 @@ async function callCopilot(model, prompt, token, timeoutMs) {
       model,
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.35,
-      max_tokens: 2048
+      max_tokens: copilotMaxTokens
     })
   });
 
@@ -56,7 +60,11 @@ async function callCopilot(model, prompt, token, timeoutMs) {
   }
 
   const data = await response.json();
-  const text = data?.choices?.[0]?.message?.content?.trim();
+  const choice = data?.choices?.[0];
+  const text = choice?.message?.content?.trim();
+  if (choice?.finish_reason === 'length') {
+    throw new Error(`Copilot response truncated (finish_reason=length, max_tokens=${copilotMaxTokens}).`);
+  }
   if (!text) throw new Error('Copilot API returned no text.');
   return text;
 }
