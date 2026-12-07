@@ -75,25 +75,38 @@ async function callCopilot(model, prompt, token, timeoutMs) {
  * on 429 (exhausted twice), 404, the unsupported-model 400, or 5xx. Falls
  * through to the Gemini Chain when no Copilot candidate works.
  */
-async function generateWithCopilot({ prompt, copilot }) {
+async function generateWithCopilot({ prompt, copilot, onAttemptFailure }) {
   const errors = [];
-  for (const model of copilot.models) {
+  for (let index = 0; index < copilot.models.length; index++) {
+    const model = copilot.models[index];
+    const attempt = index + 1;
+    const recordFailure = (err, retry = false) => {
+      const summary = `${err.status || 'ERR'} ${String(err.message || '').slice(0, 300)}`;
+      errors.push(`copilot/${model}${retry ? ' retry' : ''}: ${summary}`);
+      console.warn(`   ⚠️  copilot/${model}${retry ? ' retry' : ''} failed: ${summary}`);
+      if (typeof onAttemptFailure === 'function') {
+        onAttemptFailure({
+          model: `copilot/${model}`,
+          attempt,
+          status: err.status || null,
+          message: summary
+        });
+      }
+    };
+
     try {
       console.log(`   Trying model: copilot/${model}`);
       const markdown = await callCopilot(model, prompt, copilot.token, copilotTimeoutMs);
       return { markdown, model: `copilot/${model}` };
     } catch (err) {
-      const summary = `${err.status || 'ERR'} ${String(err.message || '').slice(0, 300)}`;
-      errors.push(`copilot/${model}: ${summary}`);
-      console.warn(`   ⚠️  copilot/${model} failed: ${summary}`);
+      recordFailure(err);
       if (err.status === 429 && err.retryAfterMs > 0 && err.retryAfterMs <= 65000) {
         await delay(err.retryAfterMs + 250);
         try {
           const markdown = await callCopilot(model, prompt, copilot.token, copilotTimeoutMs);
           return { markdown, model: `copilot/${model}` };
         } catch (retryErr) {
-          errors.push(`copilot/${model} retry: ${String(retryErr.message || '').slice(0, 300)}`);
-          console.warn(`   ⚠️  copilot/${model} retry failed`);
+          recordFailure(retryErr, true);
         }
       }
     }
@@ -138,6 +151,7 @@ if (!rawFile) {
 
 const key = path.basename(rawFile).replace(/^raw-/, '').replace(/\.json$/, '');
 const summariesFile = path.join(tmpDir, `summaries-${key}.md`);
+const notifyFile = path.join(tmpDir, `notify-${key}.json`);
 const rawItems = JSON.parse(fs.readFileSync(rawFile, 'utf8'));
 
 // Optional sibling file from collect.js — videos dropped because the per-channel
@@ -147,6 +161,31 @@ const skippedFile = path.join(tmpDir, `skipped-${key}.json`);
 const skippedByChannel = fs.existsSync(skippedFile)
   ? JSON.parse(fs.readFileSync(skippedFile, 'utf8'))
   : {};
+
+const notifyState = {
+  key,
+  startedAt: new Date().toISOString(),
+  warnings: [],
+  errors: [],
+  usage: {}
+};
+
+function recordFailure(item, failure) {
+  const entry = {
+    video: item.title,
+    videoId: item.videoId,
+    model: failure.model,
+    attempt: failure.attempt,
+    status: failure.status,
+    message: failure.message
+  };
+  if (failure.attempt === 1) notifyState.warnings.push(entry);
+  else notifyState.errors.push(entry);
+}
+
+function flushNotifyState() {
+  fs.writeFileSync(notifyFile, JSON.stringify(notifyState, null, 2));
+}
 
 // Pause between videos to stay under Gemini's free-tier 10 RPM ceiling.
 // 7s → ~8.5 RPM peak, leaves margin for the occasional retry.
@@ -209,11 +248,22 @@ for (let index = 0; index < rawItems.length; index++) {
     throw new Error(`All ${geminiBase.length} Gemini text model(s) hit quota in this run. Wait for the free-tier window to reset, enable billing, or reduce collected videos.`);
   }
 
+  const failures = new Map();
   let result = copilotConfig ? await generateWithCopilot({
     prompt,
-    copilot: copilotConfig
+    copilot: copilotConfig,
+    onAttemptFailure: failure => failures.set(failure.model, failure)
   }) : null;
-  if (!result) {
+
+  if (result) {
+    // A 429 retry may have succeeded for the same model; don't report it.
+    failures.delete(result.model);
+  } else {
+    // Record the exhausted Copilot chain before the Gemini API fallback so a
+    // hard failure still leaves a useful notification file.
+    for (const failure of failures.values()) recordFailure(item, failure);
+    failures.clear();
+    flushNotifyState();
     result = await generateVideoWithFallback({
       apiKey,
       modelCandidates: liveCandidates,
@@ -221,12 +271,22 @@ for (let index = 0; index < rawItems.length; index++) {
       videoTitle: item.title,
       onModelExhausted: model => exhaustedModels.add(model)
     });
+    notifyState.fallback = 'gemini-api';
   }
+
+  for (const failure of failures.values()) recordFailure(item, failure);
+  notifyState.usage[result.model] = (notifyState.usage[result.model] || 0) + 1;
+  notifyState.finalModel = result.model;
+  flushNotifyState();
+
   selectedModel = result.model;
   channelSections.get(channelKey).videos.push(cleanVideoBlock(result.markdown, item));
   fs.writeFileSync(summariesFile, renderDigest({ key, channelOrder, channelSections, skippedByChannel }));
   console.log(`   ✅ Done with ${result.model}`);
 }
+
+notifyState.finishedAt = new Date().toISOString();
+flushNotifyState();
 
 console.log(`\n✅ Wrote: ${path.relative(ROOT, summariesFile)} using ${selectedModel || 'unknown model'}`);
 

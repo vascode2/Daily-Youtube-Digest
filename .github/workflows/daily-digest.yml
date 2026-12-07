@@ -5,7 +5,12 @@ on:
     # 09:00 UTC = 05:00 EDT (summer) / 04:00 EST (winter). Runs daily.
     # GitHub cron is UTC-only (no DST), anchored to ~4am EST.
     - cron: '0 9 * * *'
-  workflow_dispatch: {}  # Manual trigger from GitHub UI
+  workflow_dispatch:
+    inputs:
+      telegram_test:
+        description: 'Send a Telegram test message'
+        type: boolean
+        default: false
 
 permissions:
   contents: write  # output/ 커밋 권한
@@ -78,3 +83,23 @@ jobs:
             sleep 3
           done
           echo "Push failed after 3 retries"; exit 1
+
+      - name: Telegram test
+        if: ${{ always() && inputs.telegram_test }}
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+        run: node scripts/notify.js --test
+
+      - name: Notify Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/notify.js
