@@ -156,16 +156,35 @@ async function sendTelegram(text) {
     if (threadId && Number.isFinite(Number(threadId))) {
       body.message_thread_id = Number(threadId);
     }
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    if (!res.ok) {
-      const detail = await res.text();
-      throw new Error(`Telegram sendMessage failed (${res.status}): ${detail.slice(0, 300)}`);
+    await sendChunk(body);
+  }
+}
+
+async function sendChunk(body) {
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        const detail = await res.text();
+        const error = new Error(`Telegram sendMessage failed (${res.status}): ${detail.slice(0, 300)}`);
+        error.status = res.status;
+        throw error;
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      const retryable = !err.status || err.status === 429 || err.status >= 500;
+      if (!retryable || attempt === 3) break;
+      console.warn(`Telegram send failed (attempt ${attempt}/3): ${String(err.message).slice(0, 200)}`);
+      await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
     }
   }
+  throw lastError;
 }
 
 function chunkText(text, max = 4000) {
