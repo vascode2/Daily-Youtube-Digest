@@ -2,9 +2,10 @@ name: '[AUTO] Daily YouTube Digest'
 
 on:
   schedule:
-    # 09:00 UTC = 05:00 EDT (summer) / 04:00 EST (winter). Runs daily.
-    # GitHub cron is UTC-only (no DST), anchored to ~4am EST.
-    - cron: '0 9 * * *'
+    # 3:00 AM America/New_York: 07:00 UTC during EDT, 08:00 UTC during EST.
+    # GitHub cron is UTC-only (no DST); the gate below picks the right slot.
+    - cron: '0 7 * * *'
+    - cron: '0 8 * * *'
   workflow_dispatch:
     inputs:
       telegram_test:
@@ -27,24 +28,49 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Check 3:00 AM local time
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "push" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Manual or push verification run: proceeding."
+            exit 0
+          fi
+
+          schedule="${{ github.event.schedule }}"
+          ny_offset=$(TZ=America/New_York date +%z)
+
+          if { [ "$schedule" = "0 7 * * *" ] && [ "$ny_offset" = "-0400" ]; } || \
+             { [ "$schedule" = "0 8 * * *" ] && [ "$ny_offset" = "-0500" ]; }; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Scheduled 3:00 AM America/New_York slot: proceeding."
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "Non-3:00 AM America/New_York slot (${schedule}, offset ${ny_offset}): skipping."
+          fi
+
       - name: Install yt-dlp (latest GitHub release)
+        if: steps.gate.outputs.should_run == 'true'
         run: |
           sudo curl -sL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
           sudo chmod a+rx /usr/local/bin/yt-dlp
           yt-dlp --version
 
       - name: Verify tools
+        if: steps.gate.outputs.should_run == 'true'
         run: |
           node --version
           yt-dlp --version
 
       - name: Collect yesterday's videos
+        if: steps.gate.outputs.should_run == 'true'
         env:
           YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
           DIGEST_TIMEZONE: America/New_York   # User in EST/EDT
         run: npm run collect
 
       - name: Summarize via Copilot (Gemini fallback)
+        if: steps.gate.outputs.should_run == 'true'
         env:
           COPILOT_API_TOKEN: ${{ secrets.COPILOT_API_TOKEN }}
           COPILOT_MODEL: ${{ vars.COPILOT_MODEL }}
@@ -55,11 +81,13 @@ jobs:
         run: npm run summarize
 
       - name: Review summaries
+        if: steps.gate.outputs.should_run == 'true'
         id: review
         continue-on-error: true
         run: npm run review
 
       - name: Publish to Notion + repo
+        if: steps.gate.outputs.should_run == 'true'
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
@@ -67,6 +95,7 @@ jobs:
         run: npm run publish
 
       - name: Commit output back to repo
+        if: steps.gate.outputs.should_run == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
