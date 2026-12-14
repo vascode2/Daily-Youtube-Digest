@@ -40,6 +40,7 @@ fs.mkdirSync(outputDir, { recursive: true });
 const now = new Date();
 const displayTz = process.env.DIGEST_TIMEZONE || undefined;
 const generatedDate = formatGeneratedDate(now, displayTz);
+const titleDate = (process.env.DIGEST_TITLE_DATE || '').trim() || generatedDate;
 const timeStr = formatGeneratedTime(now, displayTz);
 const generatedAt = `${generatedDate} ${timeStr}`;
 const report = fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf8')) : {};
@@ -50,13 +51,14 @@ const channelCount = (summaries.match(/^###\s+📺\s+/gm) || []).length;
 const videoCount = (summaries.match(/^##\s+\[/gm) || []).length;
 
 // Daily digests are titled by the publication date (the day the run produced
-// them), not the video date in the filename. The filename stays keyed to the
-// raw data so re-runs remain traceable.
+// them), not the video date in the filename. Backfills override this with the
+// target date so the Notion page matches the digest it contains. The filename
+// stays keyed to the raw data so re-runs remain traceable.
 const titleHeading = isChannel
   ? `# 📺 Channel Digest — @${channelHandle} (${formatDateKo(endStr)})`
   : isRange
     ? `# 📺 YouTube Weekly Digest — ${formatDateKo(startStr)} ~ ${formatDateKo(endStr)}`
-    : `# 📺 YouTube Digest — ${formatDateKo(generatedDate)}`;
+    : `# 📺 YouTube Digest — ${formatDateKo(titleDate)}`;
 
 const header = `${titleHeading}
 
@@ -98,7 +100,7 @@ if (notionToken && notionPageId) {
       ? `📺 Channel Digest: @${channelHandle} (${endStr})`
       : isRange
         ? `📺 Weekly Digest ${startStr} ~ ${endStr}`
-        : `📺 ${generatedDate}`;
+        : `📺 ${titleDate}`;
 
     // De-dup: archive any existing child page(s) with the same title so re-runs
     // don't pile up duplicate date pages. The video-date title is also removed
