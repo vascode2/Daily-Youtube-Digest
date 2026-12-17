@@ -6,7 +6,7 @@
  *   --days 7            → last 7 days   → tmp/raw-YYYY-MM-DD_to_YYYY-MM-DD.json
  */
 
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -203,7 +203,35 @@ const concurrency = Math.max(1, Math.min(
   concurrencyIdx >= 0 ? parseInt(argv[concurrencyIdx + 1], 10) || 5 :
     parseInt(process.env.DIGEST_CONCURRENCY || '', 10) || 5
 ));
-console.log(`⚙️  Concurrency: ${concurrency} channel${concurrency > 1 ? 's' : ''} in parallel\n`);
+// Daily/weekly runs stay sequential: a handful of entries per channel is fast
+// enough, and it keeps the request burst low. Deep backfills need real
+// parallelism to finish at all, so they use the configured concurrency.
+const effectiveConcurrency = scanAgeDays > 7 ? concurrency : 1;
+console.log(`⚙️  Concurrency: ${effectiveConcurrency} channel${effectiveConcurrency > 1 ? 's' : ''} in parallel\n`);
+
+// Non-blocking yt-dlp run. spawnSync blocks the event loop, which silently
+// serialized the whole pool — the concurrency above only works with this.
+function runYtdlp(args, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn('yt-dlp', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ status: -1, stdout, stderr: `${stderr}\n${err.message}`.trim(), timedOut });
+    });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr, timedOut });
+    });
+  });
+}
 
 // Per-channel fetch — pure function, safe to run in parallel.
 async function fetchChannel(channel) {
@@ -215,7 +243,7 @@ async function fetchChannel(channel) {
 
   push(`Fetching ${handle}...`);
 
-  const listResult = spawnSync('yt-dlp', [
+  const listResult = await runYtdlp([
     ...cookieArgs,
     '--dump-json',
     '--skip-download',
@@ -225,7 +253,11 @@ async function fetchChannel(channel) {
     '--ignore-errors',
     '--no-warnings',
     url
-  ], { encoding: 'utf8', timeout: Math.max(180000, PLAYLIST_END * 1200), maxBuffer: 200 * 1024 * 1024 });
+  ], Math.max(180000, PLAYLIST_END * 2500));
+
+  if (listResult.timedOut) {
+    push(`  ⚠️  yt-dlp hit the ${Math.round(Math.max(180000, PLAYLIST_END * 2500) / 1000)}s timeout; using partial output`);
+  }
 
   if (listResult.status !== 0 && !listResult.stdout) {
     const stderr = (listResult.stderr || '').split('\n').filter(Boolean).slice(0, 3).join(' | ');
@@ -369,7 +401,7 @@ async function runWithConcurrency(items, n, taskFn) {
   return results;
 }
 
-const channelResults = await runWithConcurrency(channels, concurrency, fetchChannel);
+const channelResults = await runWithConcurrency(channels, effectiveConcurrency, fetchChannel);
 
 // Print logs in original channel order so output stays readable
 const results = [];
