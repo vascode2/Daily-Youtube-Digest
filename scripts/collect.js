@@ -185,7 +185,15 @@ if (ytdlpCheck.error || ytdlpCheck.status !== 0) {
 const startStrYtdlp = startStr.replace(/-/g, '');
 const endStrYtdlp = endStr.replace(/-/g, '');
 
-const PLAYLIST_END = mode === 'channel' ? limit : Math.max(10, days * 5);
+// A channel's video tab lists newest-first, so reaching a date months back means
+// walking every upload since then. Size the scan from the target date's age;
+// daily runs stay at 10-35 entries, a backfill for an old date goes deeper.
+const scanAgeDays = Math.max(0, Math.ceil((Date.now() - endDate.getTime()) / 86400000));
+const PLAYLIST_END = mode === 'channel'
+  ? limit
+  : scanAgeDays > 7
+    ? Math.min(400, Math.ceil(scanAgeDays * 1.5) + 20)
+    : Math.max(10, days * 5);
 
 // Concurrency: how many channels to fetch in parallel.
 // Default 5 keeps us under YouTube's per-IP burst limit while cutting wall-time ~5x.
@@ -217,7 +225,7 @@ async function fetchChannel(channel) {
     '--ignore-errors',
     '--no-warnings',
     url
-  ], { encoding: 'utf8', timeout: 180000, maxBuffer: 200 * 1024 * 1024 });
+  ], { encoding: 'utf8', timeout: Math.max(180000, PLAYLIST_END * 1200), maxBuffer: 200 * 1024 * 1024 });
 
   if (listResult.status !== 0 && !listResult.stdout) {
     const stderr = (listResult.stderr || '').split('\n').filter(Boolean).slice(0, 3).join(' | ');
