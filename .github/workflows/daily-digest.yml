@@ -132,6 +132,16 @@ jobs:
           DIGEST_TITLE_DATE: ${{ steps.gate.outputs.backfill == 'true' && steps.gate.outputs.target_date || '' }}
         run: npm run publish
 
+      # A backfilled page is inserted at page_start like any other, which puts an
+      # old date above the recent ones. Re-sort so the newest digest stays on top.
+      - name: Sort Notion pages (backfill only)
+        if: steps.gate.outputs.should_run == 'true' && steps.gate.outputs.backfill == 'true'
+        continue-on-error: true
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+        run: node scripts/notion-sort.js
+
       - name: Commit output back to repo
         if: steps.gate.outputs.should_run == 'true'
         run: |
