@@ -102,14 +102,11 @@ if (notionToken && notionPageId) {
         ? `📺 Weekly Digest ${startStr} ~ ${endStr}`
         : `📺 ${titleDate}`;
 
-    // De-dup: archive any existing child page(s) with the same title so re-runs
-    // don't pile up duplicate date pages. The video-date title is also removed
-    // once, so the first run after switching to publication-date titles cleans
-    // up the old page instead of leaving both versions in Notion.
+    // De-dup: archive any existing child page with the same title so re-running
+    // the same day replaces its page instead of piling up duplicates. Never
+    // archive by the video date (endStr): it equals the previous run's page
+    // title, so that removed yesterday's digest on every run.
     const dedupeTitles = new Set([notionTitle]);
-    if (!isChannel && !isRange && endStr !== generatedDate) {
-      dedupeTitles.add(`📺 ${endStr}`);
-    }
     try {
       const children = await listChildBlocks(notionPageId, notionToken);
       const dupes = children.filter(b => b.type === 'child_page' && dedupeTitles.has(childPageTitle(b)));
