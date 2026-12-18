@@ -98,18 +98,27 @@ async function archive(blockId) {
   }
 }
 
-async function recoverTempContainers(children) {
-  const temps = children.filter(block =>
+function findTempContainers(children) {
+  return children.filter(block =>
     block.type === 'child_page' && /^(⏳\s*)?(sort|migration) temp/i.test(childPageTitle(block))
   );
+}
+
+// Move every page out of a temp container back under the digest parent, then
+// archive the container.
+async function restoreFromTemp(tempId) {
+  const inner = await listChildren(tempId);
+  for (const page of inner.filter(block => block.type === 'child_page')) {
+    await moveTo(page.id, parentPageId);
+    await sleep(350);
+  }
+  await archive(tempId);
+}
+
+async function recoverTempContainers(temps) {
   for (const temp of temps) {
     console.log(`↩️  recovering pages from "${childPageTitle(temp)}" (${temp.id})`);
-    const inner = await listChildren(temp.id);
-    for (const page of inner.filter(block => block.type === 'child_page')) {
-      await moveTo(page.id, parentPageId);
-      await sleep(350);
-    }
-    await archive(temp.id);
+    await restoreFromTemp(temp.id);
   }
   return temps.length > 0;
 }
@@ -118,7 +127,16 @@ async function recoverTempContainers(children) {
   console.log(`🔀 Notion digest sort${dryRun ? ' (dry-run)' : ''}${ascending ? ' (oldest first)' : ' (newest first)'}\n`);
 
   let children = await listChildren(parentPageId);
-  if (await recoverTempContainers(children)) {
+  const pendingTemps = findTempContainers(children);
+  if (dryRun) {
+    // Read-only: report an interrupted sort and preview its pages as if they
+    // were already recovered, but never move anything.
+    for (const temp of pendingTemps) {
+      console.log(`⚠️  (dry-run) would recover pages from "${childPageTitle(temp)}" (${temp.id})`);
+      const inner = await listChildren(temp.id);
+      children.push(...inner.filter(block => block.type === 'child_page'));
+    }
+  } else if (await recoverTempContainers(pendingTemps)) {
     children = await listChildren(parentPageId);
   }
 
@@ -193,7 +211,14 @@ async function recoverTempContainers(children) {
       await archive(tempId);
       console.log('🧹 removed temp container');
     } else {
-      console.log(`⚠️  sort incomplete; temp container ${tempId} left for recovery on the next run.`);
+      // Interrupted: put every page back so nothing stays hidden in the temp
+      // container. If even that fails, the next run's recovery picks it up.
+      try {
+        await restoreFromTemp(tempId);
+        console.log('⚠️  sort incomplete; pages restored to the parent (order may be off).');
+      } catch (err) {
+        console.error(`⚠️  sort incomplete and restore failed (${err.message}); temp container ${tempId} left for recovery on the next run.`);
+      }
     }
   }
 

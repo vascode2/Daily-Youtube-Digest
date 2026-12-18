@@ -86,6 +86,10 @@ const notionToken = process.env.NOTION_TOKEN;
 const notionPageId = process.env.NOTION_PAGE_ID;
 const notionRootTitle = process.env.NOTION_ROOT_TITLE || 'Youtbue Digest';
 
+// DIGEST_STRICT_NOTION=1 (set by notion-republish.js): the Notion page is the
+// whole point of the run, so skipping or failing it must exit nonzero.
+const strictNotion = /^(1|true)$/i.test(process.env.DIGEST_STRICT_NOTION || '');
+let notionOk = false;
 let notionUrl = 'SKIPPED (no NOTION_TOKEN/NOTION_PAGE_ID set)';
 
 if (notionToken && notionPageId) {
@@ -131,6 +135,11 @@ if (notionToken && notionPageId) {
 
     notionUrl = createdPage.url;
     console.log(`   ✅ Notion: ${notionUrl}`);
+    // A truncated page is tolerated in daily runs but not when strict.
+    if (strictNotion && createdPage.appendFailures) {
+      throw new Error(`page truncated: ${createdPage.appendFailures} block batch(es) failed to append`);
+    }
+    notionOk = true;
   } catch (err) {
     console.error(`   ❌ Notion failed: ${err.message}`);
     notionUrl = `FAILED: ${err.message.slice(0, 100)}`;
@@ -151,6 +160,11 @@ console.log(`
 📊 Stats:   채널 ${channelCount}개 | 영상 ${videoCount}개 | 오류 ${report.errors || 0}건
 📝 Notion:  ${notionUrl}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
+
+if (strictNotion && !notionOk) {
+  console.error('❌ Notion publishing was required (DIGEST_STRICT_NOTION) but did not succeed');
+  process.exit(1);
+}
 
 // ── helpers ──────────────────────────────────────────────────
 
@@ -244,7 +258,10 @@ async function createDigestPage({ parentPageId, title, blocks, position, token }
     const r = await fetch(`https://api.notion.com/v1/blocks/${page.id}/children`, {
       method: 'PATCH', headers: notionHeaders(token), body: JSON.stringify({ children: batch })
     });
-    if (!r.ok) console.error(`   ⚠️  Append failed: ${r.status}`);
+    if (!r.ok) {
+      console.error(`   ⚠️  Append failed: ${r.status}`);
+      page.appendFailures = (page.appendFailures || 0) + 1;
+    }
   }
   return page;
 }

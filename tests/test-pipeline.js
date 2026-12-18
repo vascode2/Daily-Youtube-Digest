@@ -7,6 +7,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
+import os from 'os';
+import { pageDateForOutput, buildPageIndex } from '../scripts/digest-dates.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -64,6 +66,27 @@ test('yt-dlp is installed', () => {
     execSync('yt-dlp --version', { stdio: 'pipe' });
   } catch {
     throw new Error('yt-dlp not found. Install: https://github.com/yt-dlp/yt-dlp/releases');
+  }
+});
+
+console.log('\nStage 5: Republish date mapping');
+test('heading date wins; legacy files fall back to filename + 1 day', () => {
+  assert(pageDateForOutput('2026-05-14.md', '# 📺 YouTube Digest — 2026.05.14\n') === '2026-05-14', 'backfill heading');
+  assert(pageDateForOutput('2026-12-16.md', '# 📺 YouTube Digest — 2026.12.17\n') === '2026-12-17', 'legacy heading');
+  assert(pageDateForOutput('2026-12-16.md', 'no heading') === '2026-12-17', 'fallback');
+  assert(pageDateForOutput('channel-x-2026-05-01.md', '# x') === null, 'channel file');
+});
+test('buildPageIndex maps page date to its file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'digest-idx-'));
+  try {
+    fs.writeFileSync(path.join(dir, '2026-05-14.md'), '# 📺 YouTube Digest — 2026.05.14\n');
+    fs.writeFileSync(path.join(dir, '2026-12-16.md'), '# 📺 YouTube Digest — 2026.12.17\n');
+    const idx = buildPageIndex(dir);
+    assert(idx.get('2026-05-14')?.src === '2026-05-14', 'backfill page');
+    assert(idx.get('2026-12-17')?.src === '2026-12-16', 'legacy page');
+    assert(!idx.has('2026-05-15') && !idx.has('2026-12-16'), 'no phantom pages');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

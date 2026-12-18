@@ -132,16 +132,6 @@ jobs:
           DIGEST_TITLE_DATE: ${{ steps.gate.outputs.backfill == 'true' && steps.gate.outputs.target_date || '' }}
         run: npm run publish
 
-      # A backfilled page is inserted at page_start like any other, which puts an
-      # old date above the recent ones. Re-sort so the newest digest stays on top.
-      - name: Sort Notion pages (backfill only)
-        if: steps.gate.outputs.should_run == 'true' && steps.gate.outputs.backfill == 'true'
-        continue-on-error: true
-        env:
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-          NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
-        run: node scripts/notion-sort.js
-
       - name: Commit output back to repo
         if: steps.gate.outputs.should_run == 'true'
         run: |
@@ -160,6 +150,18 @@ jobs:
             sleep 3
           done
           echo "Push failed after 3 retries"; exit 1
+
+      # A backfilled page is inserted at page_start like any other, which puts an
+      # old date above the recent ones. Re-sort so the newest digest stays on top.
+      # Runs after the commit so a sort failure turns the job red without losing
+      # the digest output; it is not continue-on-error because an interrupted sort
+      # must be visible (the sorter restores its pages itself and fails loudly).
+      - name: Sort Notion pages (backfill only)
+        if: ${{ !cancelled() && steps.gate.outputs.should_run == 'true' && steps.gate.outputs.backfill == 'true' }}
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_PAGE_ID: ${{ secrets.NOTION_PAGE_ID }}
+        run: node scripts/notion-sort.js
 
       - name: Telegram test
         if: ${{ always() && inputs.telegram_test }}

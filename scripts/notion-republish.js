@@ -3,8 +3,9 @@
  * notion-republish.js — Recreate Notion pages for a date range from the
  * committed output/*.md files, without re-collecting or re-summarizing.
  *
- * Daily pages are titled by the publication date, so page D is built from the
- * digest that ran the day before: output/<D-1>.md.
+ * Page D is built from the output file whose heading carries date D (see
+ * digest-dates.js); files without a parseable heading fall back to the legacy
+ * rule that page D comes from output/<D-1>.md.
  *
  * Usage: node scripts/notion-republish.js --first 2026-12-06 --last 2026-12-16
  * Requires NOTION_TOKEN and NOTION_PAGE_ID.
@@ -14,6 +15,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { addDays, buildPageIndex } from './digest-dates.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -30,26 +32,22 @@ if (!isoDate.test(first || '') || !isoDate.test(last || '')) {
   process.exit(1);
 }
 
-const addDays = (iso, n) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
-};
+const pageIndex = buildPageIndex(path.join(ROOT, 'output'));
 
 fs.mkdirSync(path.join(ROOT, 'tmp'), { recursive: true });
 
 let failures = 0;
 for (let page = first; page <= last; page = addDays(page, 1)) {
-  const src = addDays(page, -1);
-  const file = path.join(ROOT, 'output', `${src}.md`);
-  if (!fs.existsSync(file)) {
-    console.log(`⏭️  ${page}: output/${src}.md not found, skipped`);
+  const entry = pageIndex.get(page);
+  if (!entry) {
+    console.log(`⏭️  ${page}: no output file with that publication date, skipped`);
     continue;
   }
+  const { src, file } = entry;
   fs.copyFileSync(file, path.join(ROOT, 'tmp', `summaries-${src}.md`));
   const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'publish.js')], {
     stdio: 'inherit',
-    env: { ...process.env, DIGEST_TITLE_DATE: page }
+    env: { ...process.env, DIGEST_TITLE_DATE: page, DIGEST_STRICT_NOTION: '1' }
   });
   if (res.status !== 0) {
     console.error(`❌ ${page}: publish failed`);
